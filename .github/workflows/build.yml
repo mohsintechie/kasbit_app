@@ -55,6 +55,19 @@ jobs:
           }
           GRADLE
           cat ~/.gradle/init.d/compile-sdk.gradle
+            Future<List<String>> _pickFiles(FileSelectorParams params) async {
+    try {
+      // file_picker 13: static call, returns a list (empty when the user cancels).
+      final files = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['jpg', 'jpeg', 'png', 'pdf', 'docx'],
+      );
+      if (files.isEmpty || files.first.path == null) return <String>[];
+      return <String>[Uri.file(files.first.path!).toString()];
+    } catch (_) {
+      return <String>[];
+    }
+  }
       - run: flutter build apk --release --build-number=${{ github.run_number }}
       - name: Name the APK
         run: cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/KASBIT-Portal-build${{ github.run_number }}.apk
