@@ -40,22 +40,9 @@ jobs:
           grep -n 'android:label\|android:icon' android/app/src/main/AndroidManifest.xml
           grep -q 'android:label="KASBIT Portal"' android/app/src/main/AndroidManifest.xml || (echo "App name was not applied" && exit 1)
           test -n "$(find android/app/src/main/res -name 'ic_launcher*' | head -1)" || (echo "Launcher icon was not generated" && exit 1)
-      # Older plugins (file_picker) are compiled against Android 34; the newest Android toolchain needs 36 for every plugin.
-      - name: Compile all plugins against Android SDK 36
-        run: |
-          mkdir -p ~/.gradle/init.d
-          cat > ~/.gradle/init.d/compile-sdk.gradle <<'GRADLE'
-          gradle.allprojects {
-              afterEvaluate { p ->
-                  def a = p.extensions.findByName('android')
-                  if (a != null && p.name != 'app') {
-                      try { a.compileSdk = 36 } catch (Throwable t) { a.compileSdkVersion(36) }
-                  }
-              }
-          }
-          GRADLE
-          cat ~/.gradle/init.d/compile-sdk.gradle
-        - name: Gradle settings for the newest Android toolchain
+      # Older plugins are compiled against older Android SDKs; the newest toolchain wants 36 for all of them.
+      # Android Lint is not needed to produce the APK and crashes on some library code, so it is switched off for release builds.
+      - name: Gradle settings for the newest Android toolchain
         run: |
           mkdir -p ~/.gradle/init.d
           cat > ~/.gradle/init.d/compile-sdk.gradle <<'GRADLE'
