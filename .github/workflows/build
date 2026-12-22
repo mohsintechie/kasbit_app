@@ -1,0 +1,78 @@
+name: Build KASBIT Portal APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check repository contents
+        run: |
+          find lib -name '*.dart' | sort
+          test -f lib/config.dart || (echo "ERROR: lib/config.dart is missing - upload the new app files to the repository root" && exit 1)
+          test ! -f lib/api.dart || (echo "ERROR: old demo files found (lib/api.dart) - delete the old lib folder and upload the new one" && exit 1)
+          test -f ci/debug.keystore || (echo "ERROR: ci/debug.keystore is missing" && exit 1)
+          test -f assets/logo.png || (echo "ERROR: assets/logo.png is missing" && exit 1)
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - run: flutter create --platforms=android --project-name kasbit_app --org pk.edu.kasbit .
+      - run: flutter pub get
+      - name: Show package versions
+        continue-on-error: true
+        run: flutter pub outdated
+      - name: Configure Android
+        run: |
+          sed -i 's/android:label="[^"]*"/android:label="KASBIT Portal"/' android/app/src/main/AndroidManifest.xml
+          sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
+          sed -i 's/applicationId = "[^"]*"/applicationId = "pk.edu.kasbit.portal"/; s/applicationId "[^"]*"/applicationId "pk.edu.kasbit.portal"/' android/app/build.gradle*
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/; s/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/' android/app/build.gradle*
+          grep -n "applicationId\|minSdk" android/app/build.gradle*
+          mkdir -p ~/.android
+          cp ci/debug.keystore ~/.android/debug.keystore
+      - run: dart run flutter_launcher_icons
+      - run: dart run flutter_native_splash:create
+      - name: Check app name and icon
+        run: |
+          grep -n 'android:label\|android:icon' android/app/src/main/AndroidManifest.xml
+          grep -q 'android:label="KASBIT Portal"' android/app/src/main/AndroidManifest.xml || (echo "App name was not applied" && exit 1)
+          test -n "$(find android/app/src/main/res -name 'ic_launcher*' | head -1)" || (echo "Launcher icon was not generated" && exit 1)
+      # Older plugins (file_picker) are compiled against Android 34; the newest Android toolchain needs 36 for every plugin.
+      - name: Compile all plugins against Android SDK 36
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/compile-sdk.gradle <<'GRADLE'
+          gradle.allprojects {
+              afterEvaluate { p ->
+                  def a = p.extensions.findByName('android')
+                  if (a != null && p.name != 'app') {
+                      try { a.compileSdk = 36 } catch (Throwable t) { a.compileSdkVersion(36) }
+                  }
+              }
+          }
+          GRADLE
+          cat ~/.gradle/init.d/compile-sdk.gradle
+      - name: Compile all plugins against Android SDK 36
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/compile-sdk.gradle <<'GRADLE'
+          gradle.allprojects {
+              afterEvaluate { p ->
+                  def a = p.extensions.findByName('android')
+                  if (a != null && p.name != 'app') {
+                      try { a.compileSdk = 36 } catch (Throwable t) { a.compileSdkVersion(36) }
+                  }
+              }
+          }
+          GRADLE
+          cat ~/.gradle/init.d/compile-sdk.gradle
+      - run: flutter build apk --release --build-number=${{ github.run_number }}
+      - name: Name the APK
+        run: cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/KASBIT-Portal-build${{ github.run_number }}.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kasbit-apk-build-${{ github.run_number }}
+          path: build/app/outputs/flutter-apk/KASBIT-Portal-build${{ github.run_number }}.apk
