@@ -1,0 +1,32 @@
+name: kasbit_app
+description: KASBIT Student Portal
+publish_to: none
+version: 1.0.0+1
+environment:
+  sdk: ">=3.10.0 <4.0.0"
+dependencies:
+  flutter:
+    sdk: flutter
+  webview_flutter: ^4.10.0
+  webview_flutter_android: ^4.2.0
+  url_launcher: ^6.3.1
+  file_picker: ^13.3.2
+  flutter_native_splash: ^2.4.3
+dev_dependencies:
+  flutter_launcher_icons: ^0.14.3
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/logo.png
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: assets/icon.png
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: assets/icon_fg.png
+flutter_native_splash:
+  color: "#0E1C33"
+  image: assets/splash.png
+  android_12:
+    color: "#0E1C33"
+    image: assets/splash.png
