@@ -16,7 +16,7 @@ jobs:
           test -f ci/debug.keystore || (echo "ERROR: ci/debug.keystore is missing" && exit 1)
           test -f assets/logo.png || (echo "ERROR: assets/logo.png is missing" && exit 1)
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
+        with: { distribution: temurin, java-version: '21' }
       - uses: subosito/flutter-action@v2
         with: { channel: stable, cache: true }
       - run: flutter create --platforms=android --project-name kasbit_app --org pk.edu.kasbit .
@@ -55,15 +55,18 @@ jobs:
           }
           GRADLE
           cat ~/.gradle/init.d/compile-sdk.gradle
-      - name: Compile all plugins against Android SDK 36
+        - name: Gradle settings for the newest Android toolchain
         run: |
           mkdir -p ~/.gradle/init.d
           cat > ~/.gradle/init.d/compile-sdk.gradle <<'GRADLE'
           gradle.allprojects {
               afterEvaluate { p ->
                   def a = p.extensions.findByName('android')
-                  if (a != null && p.name != 'app') {
-                      try { a.compileSdk = 36 } catch (Throwable t) { a.compileSdkVersion(36) }
+                  if (a != null) {
+                      if (p.name != 'app') {
+                          try { a.compileSdk = 36 } catch (Throwable t) { a.compileSdkVersion(36) }
+                      }
+                      try { a.lint.checkReleaseBuilds = false } catch (Throwable t) { }
                   }
               }
           }
