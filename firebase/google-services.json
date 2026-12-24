@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "626020396867",
+    "project_id": "kasbit-portal",
+    "storage_bucket": "kasbit-portal.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:626020396867:android:2bfe518ac05ccc4b9409f6",
+        "android_client_info": {
+          "package_name": "pk.edu.kasbit.portal"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDFLECZcHrQ1eBxkkOc1FKBMuQ8u9jP8gA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
