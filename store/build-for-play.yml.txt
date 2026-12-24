@@ -21,7 +21,7 @@ jobs:
           test -f lib/config.dart || (echo "ERROR: lib/config.dart is missing - the new app files were not uploaded to the repository root." && exit 1)
           test ! -f lib/api.dart || (echo "ERROR: old demo files found (lib/api.dart). Delete the whole old lib folder, then upload the new one." && exit 1)
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
+        with: { distribution: temurin, java-version: '21' }
       - uses: subosito/flutter-action@v2
         with: { channel: stable, cache: true }
       # 1. create the Android project files (they are not stored in the repository)
@@ -72,6 +72,43 @@ jobs:
           print('Release signing configured in', f)
           PY
       # 4. icon and startup screen from assets/
+      # Push notifications: needs firebase/google-services.json (see PUSH_SETUP.md). Without it the app still builds, just without notifications.
+      - name: Firebase push notifications (only when firebase/google-services.json exists)
+        run: |
+          if [ ! -f firebase/google-services.json ]; then
+            echo "firebase/google-services.json not found - building WITHOUT push notifications"
+            exit 0
+          fi
+          cp firebase/google-services.json android/app/google-services.json
+          mkdir -p android/app/src/main/res/drawable
+          cp assets/ic_stat_notify.png android/app/src/main/res/drawable/ic_stat_notify.png
+          sed -i 's#<uses-permission android:name="android.permission.INTERNET"/>#<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>#' android/app/src/main/AndroidManifest.xml
+          sed -i 's#</application>#    <meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@drawable/ic_stat_notify" />\n    </application>#' android/app/src/main/AndroidManifest.xml
+          python3 - <<'PY'
+          import glob, re, sys
+          GS = '4.5.0'   # com.google.gms:google-services (latest at the time of writing)
+          settings = glob.glob('android/settings.gradle.kts') + glob.glob('android/settings.gradle')
+          app = glob.glob('android/app/build.gradle.kts') + glob.glob('android/app/build.gradle')
+          if not settings or not app:
+              sys.exit('Android gradle files not found')
+          settings, app = settings[0], app[0]
+          s = open(settings).read()
+          m = re.search(r'^([ \t]*)id\s*\(?\s*["\']com\.android\.application["\']\s*\)?[^\n]*apply false[^\n]*$', s, re.M)
+          if not m:
+              sys.exit('Could not find the com.android.application plugin line in ' + settings)
+          line = ('id("com.google.gms.google-services") version "%s" apply false' if settings.endswith('.kts')
+                  else 'id "com.google.gms.google-services" version "%s" apply false') % GS
+          open(settings, 'w').write(s[:m.end()] + '\n' + m.group(1) + line + s[m.end():])
+          a = open(app).read()
+          m = re.search(r'^([ \t]*)id\s*\(?\s*["\']com\.android\.application["\']\s*\)?[ \t]*$', a, re.M)
+          if not m:
+              sys.exit('Could not find the com.android.application plugin line in ' + app)
+          line = 'id("com.google.gms.google-services")' if app.endswith('.kts') else 'id "com.google.gms.google-services"'
+          open(app, 'w').write(a[:m.end()] + '\n' + m.group(1) + line + a[m.end():])
+          print('google-services plugin', GS, 'added to', settings, 'and', app)
+          PY
+          grep -n "POST_NOTIFICATIONS\|default_notification_icon" android/app/src/main/AndroidManifest.xml
+          echo "Firebase push notifications enabled"
       - run: dart run flutter_launcher_icons
       - run: dart run flutter_native_splash:create
       - name: Check app name and icon
@@ -80,16 +117,20 @@ jobs:
           grep -q 'android:label="KASBIT Portal"' android/app/src/main/AndroidManifest.xml || (echo "App name was not applied" && exit 1)
           test -n "$(find android/app/src/main/res -name 'ic_launcher*' | head -1)" || (echo "Launcher icon was not generated" && exit 1)
       # 5. build: Play Store bundle (.aab) and a test APK. The build number rises with every run.
-      # Older plugins (file_picker) are compiled against Android 34; the newest Android toolchain needs 36 for every plugin.
-      - name: Compile all plugins against Android SDK 36
+      # Older plugins are compiled against older Android SDKs; the newest toolchain wants 36 for all of them.
+      # Android Lint is not needed to produce the APK and crashes on some library code, so it is switched off for release builds.
+      - name: Gradle settings for the newest Android toolchain
         run: |
           mkdir -p ~/.gradle/init.d
           cat > ~/.gradle/init.d/compile-sdk.gradle <<'GRADLE'
           gradle.allprojects {
               afterEvaluate { p ->
                   def a = p.extensions.findByName('android')
-                  if (a != null && p.name != 'app') {
-                      try { a.compileSdk = 36 } catch (Throwable t) { a.compileSdkVersion(36) }
+                  if (a != null) {
+                      if (p.name != 'app') {
+                          try { a.compileSdk = 36 } catch (Throwable t) { a.compileSdkVersion(36) }
+                      }
+                      try { a.lint.checkReleaseBuilds = false } catch (Throwable t) { }
                   }
               }
           }
