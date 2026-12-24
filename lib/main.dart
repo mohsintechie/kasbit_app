@@ -135,7 +135,7 @@ class _PortalPageState extends State<PortalPage> {
 
   void _setupMessaging() {
     if (!pushAvailable) return;
-    FirebaseMessaging.onTokenRefresh.listen((t) {
+   FirebaseMessaging.instance.onTokenRefresh.listen((t) {
       _pushToken = t;
       if (_signedIn) _registerPush();
     });
