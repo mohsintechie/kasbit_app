@@ -1,4 +1,6 @@
 import 'package:file_picker/file_picker.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_native_splash/flutter_native_splash.dart';
@@ -11,7 +13,10 @@ import 'config.dart';
 const navy = Color(0xFF0E1C33);
 const pageBg = Color(0xFFF7F5F0);
 
-void main() {
+/// True when the app was built with firebase/google-services.json (push notifications available).
+bool pushAvailable = false;
+
+Future<void> main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
   // Keep the native splash (logo on navy) until the portal has loaded, so there is no blank screen.
   FlutterNativeSplash.preserve(widgetsBinding: binding);
@@ -21,6 +26,12 @@ void main() {
     systemNavigationBarColor: pageBg,
     systemNavigationBarIconBrightness: Brightness.dark,
   ));
+  try {
+    await Firebase.initializeApp();
+    pushAvailable = true;
+  } catch (_) {
+    pushAvailable = false; // built without Firebase config: the app works, only notifications are off
+  }
   runApp(const KasbitApp());
 }
 
@@ -51,6 +62,8 @@ class _PortalPageState extends State<PortalPage> {
   late final WebViewController _c;
   bool _failed = false;
   bool _splashGone = false;
+  bool _signedIn = false;
+  String? _pushToken;
 
   @override
   void initState() {
@@ -60,6 +73,8 @@ class _PortalPageState extends State<PortalPage> {
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(pageBg)
       ..enableZoom(false)
+      // The portal pages tell the app when a student signs in or out (needed for push notifications).
+      ..addJavaScriptChannel('KasbitApp', onMessageReceived: (JavaScriptMessage m) => _onPage(m.message))
       ..setNavigationDelegate(NavigationDelegate(
         onNavigationRequest: _onNavigate,
         onPageStarted: (_) {
@@ -79,9 +94,72 @@ class _PortalPageState extends State<PortalPage> {
       platform.setOnShowFileSelector(_pickFiles);
     }
 
+    _setupMessaging();
     _c.loadRequest(Uri.parse(portalUrl));
     // Safety: never keep the splash forever on a very slow connection.
     Future.delayed(const Duration(seconds: 12), _removeSplash);
+  }
+
+  // ---------- push notifications ----------
+  static final RegExp _tokenShape = RegExp(r'^[A-Za-z0-9:_\-]+$');
+
+  void _onPage(String msg) {
+    if (!pushAvailable) return;
+    if (msg == 'signed-in') {
+      _signedIn = true;
+      _registerPush();
+    } else if (msg == 'signed-out') {
+      _signedIn = false;
+      _unregisterPush();
+    }
+  }
+
+  Future<void> _registerPush() async {
+    try {
+      final fm = FirebaseMessaging.instance;
+      await fm.requestPermission(); // Android 13+: asks the student once
+      final t = await fm.getToken();
+      if (t == null || !_tokenShape.hasMatch(t)) return;
+      _pushToken = t;
+      await _c.runJavaScript("window.kbRegisterDevice && window.kbRegisterDevice('$t')");
+    } catch (_) {}
+  }
+
+  Future<void> _unregisterPush() async {
+    try {
+      final t = _pushToken ?? await FirebaseMessaging.instance.getToken();
+      if (t == null || !_tokenShape.hasMatch(t)) return;
+      await _c.runJavaScript("window.kbUnregisterDevice && window.kbUnregisterDevice('$t')");
+    } catch (_) {}
+  }
+
+  void _setupMessaging() {
+    if (!pushAvailable) return;
+    FirebaseMessaging.onTokenRefresh.listen((t) {
+      _pushToken = t;
+      if (_signedIn) _registerPush();
+    });
+    FirebaseMessaging.onMessage.listen(_showForeground);          // app is open
+    FirebaseMessaging.onMessageOpenedApp.listen(_openFromMessage); // tapped while in the background
+    FirebaseMessaging.instance.getInitialMessage().then((m) {      // tapped while the app was closed
+      if (m != null) _openFromMessage(m);
+    });
+  }
+
+  void _showForeground(RemoteMessage m) {
+    final n = m.notification;
+    if (n == null || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text('${n.title ?? ''}\n${n.body ?? ''}'),
+      action: SnackBarAction(label: 'Open', onPressed: () => _openFromMessage(m)),
+    ));
+  }
+
+  void _openFromMessage(RemoteMessage m) {
+    final p = m.data['path'];
+    if (p is String && p.startsWith('/')) {
+      _c.loadRequest(Uri.parse(portalUrl).resolve(p)); // always on the portal's own host
+    }
   }
 
   void _removeSplash() {
