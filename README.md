@@ -29,3 +29,7 @@ The build fails with a clear message if old files are still there.
 ## On the phone
 The app is named "KASBIT Portal" (package pk.edu.kasbit.portal). The old test app "kasbit_app" is a DIFFERENT app: uninstall it,
 otherwise you can open the old one by mistake.
+
+## Push notifications
+See PUSH_SETUP.md (Firebase project, server settings, scheduled job, tests). The build enables them automatically when
+firebase/google-services.json exists.
