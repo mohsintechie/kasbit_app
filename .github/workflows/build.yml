@@ -33,6 +33,43 @@ jobs:
           grep -n "applicationId\|minSdk" android/app/build.gradle*
           mkdir -p ~/.android
           cp ci/debug.keystore ~/.android/debug.keystore
+      # Push notifications: needs firebase/google-services.json (see PUSH_SETUP.md). Without it the app still builds, just without notifications.
+      - name: Firebase push notifications (only when firebase/google-services.json exists)
+        run: |
+          if [ ! -f firebase/google-services.json ]; then
+            echo "firebase/google-services.json not found - building WITHOUT push notifications"
+            exit 0
+          fi
+          cp firebase/google-services.json android/app/google-services.json
+          mkdir -p android/app/src/main/res/drawable
+          cp assets/ic_stat_notify.png android/app/src/main/res/drawable/ic_stat_notify.png
+          sed -i 's#<uses-permission android:name="android.permission.INTERNET"/>#<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>#' android/app/src/main/AndroidManifest.xml
+          sed -i 's#</application>#    <meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@drawable/ic_stat_notify" />\n    </application>#' android/app/src/main/AndroidManifest.xml
+          python3 - <<'PY'
+          import glob, re, sys
+          GS = '4.5.0'   # com.google.gms:google-services (latest at the time of writing)
+          settings = glob.glob('android/settings.gradle.kts') + glob.glob('android/settings.gradle')
+          app = glob.glob('android/app/build.gradle.kts') + glob.glob('android/app/build.gradle')
+          if not settings or not app:
+              sys.exit('Android gradle files not found')
+          settings, app = settings[0], app[0]
+          s = open(settings).read()
+          m = re.search(r'^([ \t]*)id\s*\(?\s*["\']com\.android\.application["\']\s*\)?[^\n]*apply false[^\n]*$', s, re.M)
+          if not m:
+              sys.exit('Could not find the com.android.application plugin line in ' + settings)
+          line = ('id("com.google.gms.google-services") version "%s" apply false' if settings.endswith('.kts')
+                  else 'id "com.google.gms.google-services" version "%s" apply false') % GS
+          open(settings, 'w').write(s[:m.end()] + '\n' + m.group(1) + line + s[m.end():])
+          a = open(app).read()
+          m = re.search(r'^([ \t]*)id\s*\(?\s*["\']com\.android\.application["\']\s*\)?[ \t]*$', a, re.M)
+          if not m:
+              sys.exit('Could not find the com.android.application plugin line in ' + app)
+          line = 'id("com.google.gms.google-services")' if app.endswith('.kts') else 'id "com.google.gms.google-services"'
+          open(app, 'w').write(a[:m.end()] + '\n' + m.group(1) + line + a[m.end():])
+          print('google-services plugin', GS, 'added to', settings, 'and', app)
+          PY
+          grep -n "POST_NOTIFICATIONS\|default_notification_icon" android/app/src/main/AndroidManifest.xml
+          echo "Firebase push notifications enabled"
       - run: dart run flutter_launcher_icons
       - run: dart run flutter_native_splash:create
       - name: Check app name and icon
