@@ -66,16 +66,17 @@ enum _Phase { loading, content, error }
 
 class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   late final WebViewController _c;
-  _Phase _phase = _Phase.loading; // loading = splash-like spinner (first load AND whenever a page is unconfirmed)
+  _Phase _phase = _Phase.loading; // loading = splash-like spinner; shown at startup and during a real outage check
   bool _offline = false;          // only meaningful while _phase == error
   bool _retrying = false;         // shows a spinner on the "Try again" button
   bool _signedIn = false;
   String? _pushToken;
 
-  int _navId = 0;          // bumped on every new page load; a late check only acts if it is still the latest
-  Timer? _watchdog;        // a page that never finishes loading is treated as broken after this
-  Timer? _settle;          // short grace period in case a bad-looking page is about to redirect itself
-  Timer? _autoRetry;       // retries the portal every 20s while the error screen is showing
+  int _navId = 0;            // bumped on every new page load
+  int? _erroredNavId;        // set only when the connection itself failed for that load (see onWebResourceError)
+  Timer? _watchdog;          // a page that never finishes loading at all is treated as unavailable after this
+  Timer? _errorSettle;       // brief pause before the error screen appears, in case the browser recovers by itself
+  Timer? _autoRetry;         // retries the portal every 20s while the error screen is showing
 
   static const _cookieChannel = MethodChannel('kasbit/cookies');
 
@@ -96,8 +97,8 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
         onPageStarted: (_) => _onPageStarted(),
         onPageFinished: (url) => _onPageFinished(url),
         onWebResourceError: (e) {
-          if (e.isForMainFrame == false) return; // ignore failed images/scripts, only a failed page matters
-          _onPageFinished(null); // the page did not load: treat it the same way as a page that loaded but looks wrong
+          if (e.isForMainFrame == false) return; // ignore a failed image/script; only the page itself matters
+          _onMainFrameError();
         },
       ));
 
@@ -118,7 +119,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _watchdog?.cancel();
-    _settle?.cancel();
+    _errorSettle?.cancel();
     _autoRetry?.cancel();
     super.dispose();
   }
@@ -142,57 +143,48 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   }
 
   // ---------- page state: loading / content / error ----------
+  // Deliberately simple and event-driven: whether a page counts as "good" is never decided by inspecting its
+  // content, only by whether the connection itself succeeded. That is what makes a normal sign-in (right
+  // password, wrong password, or an empty form the server rejects) always reach its real page: every one of
+  // those is an ordinary page load with no connection error, so it is always shown, never second-guessed.
   void _onPageStarted() {
     _navId++;
     final id = _navId;
     _watchdog?.cancel();
-    _watchdog = Timer(const Duration(seconds: 25), () => _resolve(false, id));
-  }
-
-  Future<void> _onPageFinished(String? url) async {
-    _watchdog?.cancel();
-    final id = _navId;
-    if (await _pageLooksGood(url)) {
-      _resolve(true, id);
-      return;
-    }
-    // Cover a broken page immediately so it is never visible, even while we double-check it below.
-    if (_phase == _Phase.content && mounted) setState(() => _phase = _Phase.loading);
-    // Give the page a brief moment in case it is about to redirect itself onward.
-    _settle?.cancel();
-    _settle = Timer(const Duration(milliseconds: 600), () async {
-      if (id != _navId) return; // a newer page has already started loading: this result is stale
-      final stillBad = !(await _pageLooksGood(await _c.currentUrl()));
-      _resolve(!stillBad, id);
+    _watchdog = Timer(const Duration(seconds: 25), () {
+      if (id == _navId && _phase != _Phase.error) _beginError(id);
     });
   }
 
-  /// A real portal page always contains <main class="app">; the login/splash pages count too, and so does /Privacy,
-  /// which uses a different layout. Anything else (an ASP.NET error page, an IIS error, a blank page, a browser
-  /// network-error page) is "not good".
-  Future<bool> _pageLooksGood(String? url) async {
-    final u = url == null ? null : Uri.tryParse(url);
-    if (u == null || u.host != portalHost) return false;
-    if (u.path.toLowerCase().startsWith('/privacy')) return true;
-    try {
-      final r = await _c.runJavaScriptReturningResult("document.querySelector('main.app') ? 'ok' : 'bad'");
-      return r.toString().contains('ok');
-    } catch (_) {
-      return false;
-    }
+  void _onPageFinished(String? url) {
+    final id = _navId;
+    if (_erroredNavId == id) return; // this is the browser's own "page not available" page for a failed load: ignore it
+    _watchdog?.cancel();
+    _errorSettle?.cancel();
+    _autoRetry?.cancel();
+    if (!mounted) return;
+    setState(() {
+      _phase = _Phase.content;
+      _retrying = false;
+    });
   }
 
-  Future<void> _resolve(bool good, int id) async {
-    if (!mounted || id != _navId) return;
-    _watchdog?.cancel();
-    if (good) {
-      _autoRetry?.cancel();
-      setState(() {
-        _phase = _Phase.content;
-        _retrying = false;
-      });
-      return;
-    }
+  void _onMainFrameError() {
+    final id = _navId;
+    _erroredNavId = id;
+    // Covers the browser's own error page immediately, so it is never visible, even for the half-second before
+    // we are sure the problem is real.
+    if (_phase != _Phase.error && mounted) setState(() => _phase = _Phase.loading);
+    _beginError(id);
+  }
+
+  void _beginError(int id) {
+    _errorSettle?.cancel();
+    _errorSettle = Timer(const Duration(milliseconds: 600), () => _finishError(id));
+  }
+
+  Future<void> _finishError(int id) async {
+    if (!mounted || id != _navId || _phase == _Phase.content) return;
     var online = true;
     try {
       final r = await InternetAddress.lookup('google.com').timeout(const Duration(seconds: 3));
@@ -281,7 +273,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
       final t = await fm.getToken();
       if (t == null || !_tokenShape.hasMatch(t)) return;
       _pushToken = t;
-      await _c.runJavaScript("window.kbRegisterDevice && window.kbRegisterDevice('$t')");
+      await _c.runJavaScript("window.kbRegisterDevice && window.kbRegisterDevice(\'$t\')");
     } catch (_) {}
   }
 
@@ -289,7 +281,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
     try {
       final t = _pushToken ?? await FirebaseMessaging.instance.getToken();
       if (t == null || !_tokenShape.hasMatch(t)) return;
-      await _c.runJavaScript("window.kbUnregisterDevice && window.kbUnregisterDevice('$t')");
+      await _c.runJavaScript("window.kbUnregisterDevice && window.kbUnregisterDevice(\'$t\')");
     } catch (_) {}
   }
 
@@ -310,7 +302,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
     final n = m.notification;
     if (n == null || !mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text('${n.title ?? ''}\n${n.body ?? ''}'),
+      content: Text('${n.title ?? ""}\n${n.body ?? ""}'),
       action: SnackBarAction(label: 'Open', onPressed: () => _openFromMessage(m)),
     ));
   }
