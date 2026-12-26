@@ -66,6 +66,9 @@ class _PortalPageState extends State<PortalPage> {
   bool _failed = false;   // the error / maintenance screen is showing
   bool _offline = false;  // true = the phone has no internet, false = the portal itself is unavailable
   bool _retrying = false;
+  bool _loading = false;                                   // a page is loading right now
+  DateTime _lastStart = DateTime.fromMillisecondsSinceEpoch(0); // when the newest page load began
+  DateTime _lastGood = DateTime.fromMillisecondsSinceEpoch(0);  // when a healthy portal page last finished loading
   Timer? _watchdog;
   Timer? _autoRetry;
   bool _splashGone = false;
@@ -84,15 +87,20 @@ class _PortalPageState extends State<PortalPage> {
       ..addJavaScriptChannel('KasbitApp', onMessageReceived: (JavaScriptMessage m) => _onPage(m.message))
       ..setNavigationDelegate(NavigationDelegate(
         onNavigationRequest: _onNavigate,
-        onPageStarted: (_) => _startWatchdog(),
+        onPageStarted: (_) {
+          _loading = true;
+          _lastStart = DateTime.now();
+          _startWatchdog();
+        },
         onPageFinished: (url) {
+          _loading = false;
           _watchdog?.cancel();
           _removeSplash();
           _checkPage(url);
         },
         onWebResourceError: (e) {
           if (e.isForMainFrame == false) return; // ignore failed images/scripts, only a failed page matters
-          _showError();
+          _signalError(); // not shown at once: a page that is simply replaced by the next one also reports an error
         },
       ));
 
@@ -186,17 +194,44 @@ class _PortalPageState extends State<PortalPage> {
       }
     }
     if (good) {
+      _lastGood = DateTime.now();
       _autoRetry?.cancel();
       if (mounted && (_failed || _retrying)) setState(() { _failed = false; _retrying = false; });
     } else {
-      await _showError();
+      _signalError();
     }
   }
 
   // A page that never finishes loading (server hanging) is treated like an unreachable server.
   void _startWatchdog() {
     _watchdog?.cancel();
-    _watchdog = Timer(const Duration(seconds: 25), _showError);
+    _watchdog = Timer(const Duration(seconds: 25), _signalError);
+  }
+
+  // Something looked wrong. Wait a moment and look again before bothering the student, so short hiccups
+  // (a page replaced by the next one, a redirect) never flash the maintenance screen.
+  void _signalError() {
+    final signalAt = DateTime.now();
+    Timer(const Duration(milliseconds: 1500), () async {
+      if (!mounted || _failed) return;
+      if (_lastGood.isAfter(signalAt)) return;                  // a healthy page loaded since: it was only a blip
+      if (_loading && _lastStart.isAfter(signalAt)) return;     // a newer page is still loading: let it finish
+      if (await _looksBroken()) await _showError();
+    });
+  }
+
+  // True when the WebView is not showing a real portal page right now.
+  Future<bool> _looksBroken() async {
+    try {
+      final url = await _c.currentUrl();
+      final u = url == null ? null : Uri.tryParse(url);
+      if (u == null || u.host != portalHost) return true;
+      if (u.path.toLowerCase().startsWith('/privacy')) return false;
+      final r = await _c.runJavaScriptReturningResult("document.querySelector('main.app') ? 'ok' : 'bad'");
+      return !r.toString().contains('ok');
+    } catch (_) {
+      return true;
+    }
   }
 
   Future<void> _showError() async {
