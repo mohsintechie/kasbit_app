@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -60,7 +63,11 @@ class PortalPage extends StatefulWidget {
 
 class _PortalPageState extends State<PortalPage> {
   late final WebViewController _c;
-  bool _failed = false;
+  bool _failed = false;   // the error / maintenance screen is showing
+  bool _offline = false;  // true = the phone has no internet, false = the portal itself is unavailable
+  bool _retrying = false;
+  Timer? _watchdog;
+  Timer? _autoRetry;
   bool _splashGone = false;
   bool _signedIn = false;
   String? _pushToken;
@@ -77,14 +84,15 @@ class _PortalPageState extends State<PortalPage> {
       ..addJavaScriptChannel('KasbitApp', onMessageReceived: (JavaScriptMessage m) => _onPage(m.message))
       ..setNavigationDelegate(NavigationDelegate(
         onNavigationRequest: _onNavigate,
-        onPageStarted: (_) {
-          if (_failed && mounted) setState(() => _failed = false);
+        onPageStarted: (_) => _startWatchdog(),
+        onPageFinished: (url) {
+          _watchdog?.cancel();
+          _removeSplash();
+          _checkPage(url);
         },
-        onPageFinished: (_) => _removeSplash(),
         onWebResourceError: (e) {
           if (e.isForMainFrame == false) return; // ignore failed images/scripts, only a failed page matters
-          if (mounted) setState(() => _failed = true);
-          _removeSplash();
+          _showError();
         },
       ));
 
@@ -135,7 +143,7 @@ class _PortalPageState extends State<PortalPage> {
 
   void _setupMessaging() {
     if (!pushAvailable) return;
-   FirebaseMessaging.instance.onTokenRefresh.listen((t) {
+    FirebaseMessaging.instance.onTokenRefresh.listen((t) { // firebase_messaging 17: instance member
       _pushToken = t;
       if (_signedIn) _registerPush();
     });
@@ -160,6 +168,69 @@ class _PortalPageState extends State<PortalPage> {
     if (p is String && p.startsWith('/')) {
       _c.loadRequest(Uri.parse(portalUrl).resolve(p)); // always on the portal's own host
     }
+  }
+
+  // ---------- maintenance / offline protection ----------
+  // Every real portal page contains <main class="app">. Anything else on the portal's address (an ASP.NET error page,
+  // IIS "service unavailable", a blank page) is treated as "portal unavailable" and replaced by a friendly screen.
+  Future<void> _checkPage(String url) async {
+    final u = Uri.tryParse(url);
+    if (u == null || u.host != portalHost) return;
+    var good = u.path.toLowerCase().startsWith('/privacy'); // the privacy page has its own layout
+    if (!good) {
+      try {
+        final r = await _c.runJavaScriptReturningResult("document.querySelector('main.app') ? 'ok' : 'bad'");
+        good = r.toString().contains('ok');
+      } catch (_) {
+        return; // could not inspect the page: leave it alone
+      }
+    }
+    if (good) {
+      _autoRetry?.cancel();
+      if (mounted && (_failed || _retrying)) setState(() { _failed = false; _retrying = false; });
+    } else {
+      await _showError();
+    }
+  }
+
+  // A page that never finishes loading (server hanging) is treated like an unreachable server.
+  void _startWatchdog() {
+    _watchdog?.cancel();
+    _watchdog = Timer(const Duration(seconds: 25), _showError);
+  }
+
+  Future<void> _showError() async {
+    _watchdog?.cancel();
+    var online = true;
+    try {
+      final r = await InternetAddress.lookup('google.com').timeout(const Duration(seconds: 3));
+      online = r.isNotEmpty && r.first.rawAddress.isNotEmpty;
+    } catch (_) {
+      online = false;
+    }
+    if (!mounted) return;
+    setState(() {
+      _failed = true;
+      _offline = !online;
+      _retrying = false;
+    });
+    _removeSplash();
+    // Reconnect by itself: try the portal again every 20 seconds while the screen is showing.
+    _autoRetry?.cancel();
+    _autoRetry = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (!mounted || !_failed) {
+        _autoRetry?.cancel();
+        return;
+      }
+      _c.loadRequest(Uri.parse(portalUrl));
+    });
+  }
+
+  @override
+  void dispose() {
+    _watchdog?.cancel();
+    _autoRetry?.cancel();
+    super.dispose();
   }
 
   void _removeSplash() {
@@ -197,8 +268,8 @@ class _PortalPageState extends State<PortalPage> {
   }
 
   void _retry() {
-    setState(() => _failed = false);
-    _c.loadRequest(Uri.parse(portalUrl));
+    setState(() => _retrying = true);
+    _c.loadRequest(Uri.parse(portalUrl)); // the screen stays until a real portal page has loaded
   }
 
   @override
@@ -224,7 +295,7 @@ class _PortalPageState extends State<PortalPage> {
               child: Stack(
                 children: [
                   WebViewWidget(controller: _c),
-                  if (_failed) _ErrorView(onRetry: _retry),
+                  if (_failed) _ErrorView(offline: _offline, busy: _retrying, onRetry: _retry),
                 ],
               ),
             ),
@@ -237,8 +308,10 @@ class _PortalPageState extends State<PortalPage> {
 }
 
 class _ErrorView extends StatelessWidget {
+  final bool offline;
+  final bool busy;
   final VoidCallback onRetry;
-  const _ErrorView({required this.onRetry});
+  const _ErrorView({required this.offline, required this.busy, required this.onRetry});
 
   @override
   Widget build(BuildContext context) => Container(
@@ -260,13 +333,17 @@ class _ErrorView extends StatelessWidget {
               child: Image.asset('assets/logo.png'),
             ),
             const SizedBox(height: 24),
-            const Text('No connection',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: navy)),
+            Icon(offline ? Icons.wifi_off_rounded : Icons.build_circle_outlined, size: 34, color: const Color(0xFFE4771C)),
             const SizedBox(height: 10),
-            const Text(
-              'The KASBIT Student Portal could not be reached. Check your internet connection and try again.',
+            Text(offline ? 'No internet connection' : 'Under maintenance',
+                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: navy)),
+            const SizedBox(height: 10),
+            Text(
+              offline
+                  ? 'Check your Wi-Fi or mobile data. KASBIT Portal will reconnect by itself.'
+                  : 'KASBIT Portal is being updated or is temporarily unavailable. Please try again in a few minutes. It will reconnect by itself.',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 15, height: 1.5, color: Color(0xFF5F6B7F)),
+              style: const TextStyle(fontSize: 15, height: 1.5, color: Color(0xFF5F6B7F)),
             ),
             const SizedBox(height: 24),
             SizedBox(
@@ -277,8 +354,10 @@ class _ErrorView extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 40),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
-                onPressed: onRetry,
-                child: const Text('Try again'),
+                onPressed: busy ? null : onRetry,
+                child: busy
+                    ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white))
+                    : const Text('Try again'),
               ),
             ),
           ],
