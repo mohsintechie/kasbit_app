@@ -251,19 +251,15 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
       _flushCookies(); // the sign-in cookie must survive the app being killed a moment later
       if (pushAvailable) _registerPush();
     } else if (msg == 'signed-out') {
-      _signedIn = false;
-      _handleSignOut();
+      // Every login page reports this too (nobody is signed in), so cookies must NEVER be cleared here: the login
+      // page has only just received its own security cookie. The server already expires the sign-in cookies when a
+      // student signs out; here we only save the cookie state to disk and stop push messages for that student.
+      _flushCookies();
+      if (_signedIn) {
+        _signedIn = false;
+        if (pushAvailable) _unregisterPush();
+      }
     }
-  }
-
-  Future<void> _handleSignOut() async {
-    // Clears this phone's cookie jar straight away (in memory) and writes it to disk at once: the next student
-    // to sign in on this phone must never see the previous student's session, even if the app is closed instantly.
-    try {
-      await WebViewCookieManager().clearCookies();
-    } catch (_) {}
-    await _flushCookies();
-    if (pushAvailable) await _unregisterPush();
   }
 
   Future<void> _registerPush() async {
