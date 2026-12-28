@@ -70,6 +70,45 @@ jobs:
           PY
           grep -n "POST_NOTIFICATIONS\|default_notification_icon" android/app/src/main/AndroidManifest.xml
           echo "Firebase push notifications enabled"
+      # Writes a tiny native Android bridge (MainActivity.kt) so the app can force the sign-in cookie to be saved
+      # to disk immediately (CookieManager.flush()), instead of waiting for Android's own schedule. Without this,
+      # killing the app right after signing in/out can leave disk storage holding an older student's session.
+      - name: Add cookie-flush bridge (MainActivity.kt)
+        run: |
+          MAIN="android/app/src/main/kotlin/pk/edu/kasbit/kasbit_app/MainActivity.kt"
+          if [ ! -f "$MAIN" ]; then
+            echo "ERROR: $MAIN not found (the org/project-name passed to 'flutter create' no longer matches this path)"
+            exit 1
+          fi
+          cat > "$MAIN" <<'KOTLIN'
+          package pk.edu.kasbit.kasbit_app
+
+          import android.webkit.CookieManager
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+
+          class MainActivity : FlutterActivity() {
+              private val CHANNEL = "kasbit/cookies"
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
+                      if (call.method == "flush") {
+                          try {
+                              CookieManager.getInstance().flush()
+                              result.success(true)
+                          } catch (e: Exception) {
+                              result.success(false)
+                          }
+                      } else {
+                          result.notImplemented()
+                      }
+                  }
+              }
+          }
+          KOTLIN
+          cat "$MAIN"
       - run: dart run flutter_launcher_icons
       - run: dart run flutter_native_splash:create
       - name: Check app name and icon
