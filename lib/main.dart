@@ -99,9 +99,17 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
       ..addJavaScriptChannel('KasbitApp', onMessageReceived: (JavaScriptMessage m) => _onPage(m.message))
       ..setNavigationDelegate(NavigationDelegate(
         onHttpError: (e) {
-          // HTTP 404/500 responses can render as normal WebView pages and do not always trigger
-          // onWebResourceError. Catch main-frame HTTP failures before IIS content is exposed.
-          if (e.request.isForMainFrame) _onMainFrameError();
+          // HttpResponseError.request is nullable and WebResourceRequest does not expose
+          // isForMainFrame in the installed webview_flutter API. Match the initial document
+          // URL instead, so failed images/scripts do not trigger the maintenance screen.
+          final failedUri = e.request?.uri;
+          final initialUri = Uri.parse(portalUrl);
+          if (failedUri != null &&
+              failedUri.host == initialUri.host &&
+              failedUri.path == initialUri.path &&
+              failedUri.query == initialUri.query) {
+            _onMainFrameError();
+          }
         },
         onNavigationRequest: _onNavigate,
         onPageStarted: (_) => _onPageStarted(),
