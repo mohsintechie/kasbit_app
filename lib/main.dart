@@ -78,6 +78,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   Timer? _errorSettle;       // brief pause before the error screen appears, in case the browser recovers by itself
   Timer? _autoRetry;         // quietly checks for recovery every 20s; does not reload the WebView
   Timer? _healthMonitor;     // checks the live portal while a page is already open
+  Timer? _resumeCheck;       // lets Android restore network/WebView state before checking after unlock
   bool _healthCheckRunning = false;
   bool _errorPending = false; // blocks late WebView callbacks from exposing IIS error pages
 
@@ -125,6 +126,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
     _errorSettle?.cancel();
     _autoRetry?.cancel();
     _healthMonitor?.cancel();
+    _resumeCheck?.cancel();
     super.dispose();
   }
 
@@ -134,7 +136,23 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
     // written to disk by then, or the phone can fall back to whichever older cookie it last saved - which is
     // exactly what showed a previous student's account after a quick app switch. Flushing here closes that gap.
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive || state == AppLifecycleState.detached) {
+      // Avoid health probes while Android has suspended the app. A probe that times out
+      // during screen lock must not be mistaken for the student's phone being offline.
+      _healthMonitor?.cancel();
+      _resumeCheck?.cancel();
       _flushCookies();
+    } else if (state == AppLifecycleState.resumed) {
+      // Give Android a moment to restore Wi-Fi/mobile-data and the WebView process after
+      // unlock, then quietly verify the connection without reloading a healthy page.
+      _resumeCheck?.cancel();
+      _resumeCheck = Timer(const Duration(milliseconds: 1500), () {
+        if (!mounted) return;
+        if (_phase == _Phase.error) {
+          _checkForRecovery();
+        } else if (_phase == _Phase.content) {
+          _startHealthMonitoring();
+        }
+      });
     }
   }
 
@@ -195,15 +213,27 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
     _errorSettle = Timer(const Duration(milliseconds: 250), () => _finishError(id));
   }
 
+  // A single DNS lookup can fail briefly when Android resumes from screen lock.
+  // Check more than one host and retry once before showing the No Internet screen.
+  Future<bool> _hasInternetConnection() async {
+    const hosts = ['google.com', 'cloudflare.com'];
+    for (var attempt = 0; attempt < 2; attempt++) {
+      for (final host in hosts) {
+        try {
+          final result = await InternetAddress.lookup(host).timeout(const Duration(seconds: 3));
+          if (result.isNotEmpty && result.first.rawAddress.isNotEmpty) return true;
+        } catch (_) {
+          // Try another independent host, then retry the set once.
+        }
+      }
+      if (attempt == 0) await Future<void>.delayed(const Duration(milliseconds: 800));
+    }
+    return false;
+  }
+
   Future<void> _finishError(int id) async {
     if (!mounted || id != _navId || !_errorPending) return;
-    var online = true;
-    try {
-      final r = await InternetAddress.lookup('google.com').timeout(const Duration(seconds: 3));
-      online = r.isNotEmpty && r.first.rawAddress.isNotEmpty;
-    } catch (_) {
-      online = false;
-    }
+    final online = await _hasInternetConnection();
     if (!mounted || id != _navId) return;
     _errorPending = false;
     setState(() {
@@ -231,11 +261,9 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
       return;
     }
     _healthCheckRunning = true;
-    var phoneOnline = false;
+    final phoneOnline = await _hasInternetConnection();
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
     try {
-      final dns = await InternetAddress.lookup('google.com').timeout(const Duration(seconds: 3));
-      phoneOnline = dns.isNotEmpty && dns.first.rawAddress.isNotEmpty;
       if (!phoneOnline) {
         if (mounted && _phase == _Phase.error && _offline != true) {
           setState(() { _offline = true; _retrying = false; });
@@ -516,7 +544,7 @@ class _ErrorView extends StatelessWidget {
             const SizedBox(height: 10),
             Text(
               offline
-                  ? 'Check your Wi-Fi or mobile data. KASBIT Portal will reconnect by itself.'
+                  ? 'Check your Wi-Fi or mobile data. The application will reconnect automatically.'
                   : 'We can’t connect to the application right now. The application may be under maintenance or temporarily offline. Please try again in a moment.',
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 15, height: 1.5, color: Color(0xFF5F6B7F)),
