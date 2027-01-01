@@ -238,7 +238,11 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
       request.followRedirects = true;
       final response = await request.close().timeout(const Duration(seconds: 7));
       await response.drain<void>();
-      if (response.statusCode >= 500 && mounted && _phase == _Phase.content) {
+      // A successful portal health check must return a 2xx response. IIS can return
+      // an HTTP 404 page when the portal site is stopped or its binding falls back
+      // to another IIS site; that is still a portal outage and must not be shown
+      // inside the WebView as a raw IIS error page.
+      if ((response.statusCode < 200 || response.statusCode >= 300) && mounted && _phase == _Phase.content) {
         final id = _navId;
         setState(() => _phase = _Phase.loading);
         _beginError(id);
