@@ -77,6 +77,8 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   Timer? _watchdog;          // a page that never finishes loading at all is treated as unavailable after this
   Timer? _errorSettle;       // brief pause before the error screen appears, in case the browser recovers by itself
   Timer? _autoRetry;         // retries the portal every 20s while the error screen is showing
+  Timer? _healthMonitor;     // checks the live portal while a page is already open
+  bool _healthCheckRunning = false;
 
   static const _cookieChannel = MethodChannel('kasbit/cookies');
 
@@ -121,6 +123,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
     _watchdog?.cancel();
     _errorSettle?.cancel();
     _autoRetry?.cancel();
+    _healthMonitor?.cancel();
     super.dispose();
   }
 
@@ -150,6 +153,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   void _onPageStarted() {
     _navId++;
     final id = _navId;
+    _healthMonitor?.cancel();
     _watchdog?.cancel();
     _watchdog = Timer(const Duration(seconds: 25), () {
       if (id == _navId && _phase != _Phase.error) _beginError(id);
@@ -167,6 +171,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
       _phase = _Phase.content;
       _retrying = false;
     });
+    _startHealthMonitoring();
   }
 
   void _onMainFrameError() {
@@ -179,6 +184,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   }
 
   void _beginError(int id) {
+    _healthMonitor?.cancel();
     _errorSettle?.cancel();
     _errorSettle = Timer(const Duration(milliseconds: 600), () => _finishError(id));
   }
@@ -210,8 +216,43 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   }
 
   void _retry() {
+    _healthMonitor?.cancel();
     setState(() => _retrying = true);
     _c.loadRequest(Uri.parse(portalUrl));
+  }
+
+  // A WebView only reports connection errors while navigating. This lightweight probe also detects
+  // IIS/server outages that happen while the student is already using an open page.
+  void _startHealthMonitoring() {
+    _healthMonitor?.cancel();
+    _healthMonitor = Timer.periodic(const Duration(seconds: 20), (_) => _checkPortalHealth());
+    _checkPortalHealth(); // check immediately after each successful page load
+  }
+
+  Future<void> _checkPortalHealth() async {
+    if (!mounted || _phase != _Phase.content || _healthCheckRunning) return;
+    _healthCheckRunning = true;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final request = await client.getUrl(Uri.parse(portalUrl)).timeout(const Duration(seconds: 7));
+      request.followRedirects = true;
+      final response = await request.close().timeout(const Duration(seconds: 7));
+      await response.drain<void>();
+      if (response.statusCode >= 500 && mounted && _phase == _Phase.content) {
+        final id = _navId;
+        setState(() => _phase = _Phase.loading);
+        _beginError(id);
+      }
+    } catch (_) {
+      if (mounted && _phase == _Phase.content) {
+        final id = _navId;
+        setState(() => _phase = _Phase.loading);
+        _beginError(id);
+      }
+    } finally {
+      client.close(force: true);
+      _healthCheckRunning = false;
+    }
   }
 
   Future<NavigationDecision> _onNavigate(NavigationRequest r) async {
@@ -414,13 +455,14 @@ class _ErrorView extends StatelessWidget {
             const SizedBox(height: 24),
             Icon(offline ? Icons.wifi_off_rounded : Icons.build_circle_outlined, size: 34, color: const Color(0xFFE4771C)),
             const SizedBox(height: 10),
-            Text(offline ? 'No internet connection' : 'Under maintenance',
+            Text(offline ? 'No internet connection' : 'Portal temporarily unavailable',
+                textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: navy)),
             const SizedBox(height: 10),
             Text(
               offline
                   ? 'Check your Wi-Fi or mobile data. KASBIT Portal will reconnect by itself.'
-                  : 'KASBIT Portal is being updated or is temporarily unavailable. It will reconnect by itself.',
+                  : 'We can’t connect to the KASBIT Portal server right now. The server may be under maintenance or temporarily offline. Please try again in a moment.',
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 15, height: 1.5, color: Color(0xFF5F6B7F)),
             ),

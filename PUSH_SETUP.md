@@ -13,6 +13,25 @@ notification ("<Course name>: New lecture: <title>"). Tapping it opens Courses/O
    Copy it to the web server OUTSIDE every website folder, e.g.  D:\Source\secrets\firebase-service-account.json
    Give the portal's app pool identity (IIS AppPool\<pool name>) READ permission on that file. Never put it on GitHub or send it to anyone.
 
+## How the queue works (same idea as the email service)
+Every minute the job does two things:
+1. New course material -> one row per student phone in dbo.NotificationQueue with Send = 0 (waiting).
+2. Sends the waiting rows through Firebase and marks each row: 1 = sent, 2 = failed (a failed send is retried up to 3 times first).
+Rows stay in the table for 60 days, so you can always see who was notified and what went wrong:
+    SELECT Send, COUNT(*) FROM dbo.NotificationQueue GROUP BY Send;
+    SELECT TOP 50 * FROM dbo.NotificationQueue ORDER BY QueueID DESC;
+If Firebase is down, the rows simply stay at 0 and go out when it is back; nothing is lost.
+
+## Using your existing email service instead of Task Scheduler (optional)
+If that service already wakes up every minute, add this to its loop and skip section C. (.NET Framework, C#)
+    ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+    using (var w = new System.Net.WebClient())
+    {
+        w.Headers["X-Job-Key"] = "YOUR-NotifyJobKey";
+        w.UploadString("https://kasbitportal.kasbit.edu.pk/Jobs/Notify", "POST", "");
+    }
+Call it at most once every 30-60 seconds. Never both (Task Scheduler and the email service) at the same time.
+
 ## B. Server (portal)
 1. Run SQL/PushNotifications.sql (creates dbo.DeviceTokens and dbo.NotifyState) in the same database as dbo.AppPages.
 2. In the SERVER Web.config <appSettings> add:
