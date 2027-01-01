@@ -80,6 +80,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   Timer? _healthMonitor;     // checks the live portal while a page is already open
   Timer? _resumeCheck;       // lets Android restore network/WebView state before checking after unlock
   bool _healthCheckRunning = false;
+  bool _webViewReady = false; // Never mount WebView until the application endpoint is confirmed healthy.
   bool _errorPending = false; // blocks late WebView callbacks from exposing IIS error pages
 
   static const _cookieChannel = MethodChannel('kasbit/cookies');
@@ -97,6 +98,11 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
       // flushing the sign-in cookie to disk straight away, see _flushCookies).
       ..addJavaScriptChannel('KasbitApp', onMessageReceived: (JavaScriptMessage m) => _onPage(m.message))
       ..setNavigationDelegate(NavigationDelegate(
+        onHttpError: (e) {
+          // HTTP 404/500 responses can render as normal WebView pages and do not always trigger
+          // onWebResourceError. Catch main-frame HTTP failures before IIS content is exposed.
+          if (e.request.isForMainFrame) _onMainFrameError();
+        },
         onNavigationRequest: _onNavigate,
         onPageStarted: (_) => _onPageStarted(),
         onPageFinished: (url) => _onPageFinished(url),
@@ -113,9 +119,9 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
     }
 
     _setupMessaging();
-    _c.loadRequest(Uri.parse(portalUrl));
-    // The native splash (set up in main()) is removed immediately: our own loading overlay below looks identical
-    // (same logo, same navy background), so the handover between the two is invisible.
+    // Do not start a WebView request at launch. If IIS is stopped, WebView can briefly paint
+    // IIS' raw 404 page before Flutter has a chance to cover it. Probe first, then mount/load.
+    _initializePortal();
     WidgetsBinding.instance.addPostFrameCallback((_) => FlutterNativeSplash.remove());
   }
 
@@ -153,6 +159,54 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
           _startHealthMonitoring();
         }
       });
+    }
+  }
+
+  Future<void> _initializePortal() async {
+    final phoneOnline = await _hasInternetConnection();
+    if (!mounted) return;
+    if (!phoneOnline) {
+      _showInitialError(offline: true);
+      return;
+    }
+
+    final available = await _probePortal();
+    if (!mounted) return;
+    if (!available) {
+      _showInitialError(offline: false);
+      return;
+    }
+
+    setState(() {
+      _webViewReady = true;
+      _phase = _Phase.loading;
+    });
+    await _c.loadRequest(Uri.parse(portalUrl));
+  }
+
+  void _showInitialError({required bool offline}) {
+    if (!mounted) return;
+    setState(() {
+      _phase = _Phase.error;
+      _offline = offline;
+      _retrying = false;
+    });
+    _autoRetry?.cancel();
+    _autoRetry = Timer.periodic(const Duration(seconds: 20), (_) => _checkForRecovery());
+  }
+
+  Future<bool> _probePortal() async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final request = await client.getUrl(Uri.parse(portalUrl)).timeout(const Duration(seconds: 7));
+      request.followRedirects = true;
+      final response = await request.close().timeout(const Duration(seconds: 7));
+      await response.drain<void>();
+      return response.statusCode >= 200 && response.statusCode < 300;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
     }
   }
 
@@ -279,6 +333,12 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
         // Keep the maintenance screen visible while the real page loads underneath it.
         // _onPageFinished removes it with the existing animated transition.
         _autoRetry?.cancel();
+        if (!_webViewReady) {
+          setState(() {
+            _webViewReady = true;
+            _phase = _Phase.loading;
+          });
+        }
         _c.loadRequest(Uri.parse(portalUrl));
       } else if (mounted && _phase == _Phase.error) {
         setState(() { _offline = false; _retrying = false; });
@@ -448,7 +508,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
             Expanded(
               child: Stack(
                 children: [
-                  WebViewWidget(controller: _c),
+                  if (_webViewReady) WebViewWidget(controller: _c),
                   if (_phase != _Phase.content)
                     Positioned.fill(
                       child: AnimatedSwitcher(
