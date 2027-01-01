@@ -79,6 +79,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   Timer? _autoRetry;         // quietly checks for recovery every 20s; does not reload the WebView
   Timer? _healthMonitor;     // checks the live portal while a page is already open
   bool _healthCheckRunning = false;
+  bool _errorPending = false; // blocks late WebView callbacks from exposing IIS error pages
 
   static const _cookieChannel = MethodChannel('kasbit/cookies');
 
@@ -152,6 +153,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   // those is an ordinary page load with no connection error, so it is always shown, never second-guessed.
   void _onPageStarted() {
     _navId++;
+    _errorPending = false;
     final id = _navId;
     _healthMonitor?.cancel();
     _watchdog?.cancel();
@@ -162,7 +164,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
 
   void _onPageFinished(String? url) {
     final id = _navId;
-    if (_erroredNavId == id) return; // this is the browser's own "page not available" page for a failed load: ignore it
+    if (_erroredNavId == id || _errorPending) return; // this is the browser's own "page not available" page for a failed load: ignore it
     _watchdog?.cancel();
     _errorSettle?.cancel();
     _autoRetry?.cancel();
@@ -184,13 +186,17 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   }
 
   void _beginError(int id) {
+    if (!mounted || id != _navId || _phase == _Phase.error || _errorPending) return;
+    _errorPending = true;
     _healthMonitor?.cancel();
     _errorSettle?.cancel();
-    _errorSettle = Timer(const Duration(milliseconds: 600), () => _finishError(id));
+    // A health probe has confirmed that the application is unavailable.
+    // Ignore late WebView callbacks so IIS' own 404/503 page is never exposed.
+    _errorSettle = Timer(const Duration(milliseconds: 250), () => _finishError(id));
   }
 
   Future<void> _finishError(int id) async {
-    if (!mounted || id != _navId || _phase == _Phase.content) return;
+    if (!mounted || id != _navId || !_errorPending) return;
     var online = true;
     try {
       final r = await InternetAddress.lookup('google.com').timeout(const Duration(seconds: 3));
@@ -199,6 +205,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
       online = false;
     }
     if (!mounted || id != _navId) return;
+    _errorPending = false;
     setState(() {
       _phase = _Phase.error;
       _offline = !online;
